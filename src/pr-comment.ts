@@ -63,7 +63,9 @@ export async function run(): Promise<void> {
     // prompt-only detection above would miss them.
     const wholeConfigs: string[] = [];
     for (const configFile of glob.sync('*.yaml')) {
-      const hits = [...configDependencies(configFile)].filter(d => changedSet.has(d));
+      const hits = [...configDependencies(configFile)].filter(d =>
+        changedSet.has(d),
+      );
       const hasNonPromptHit = hits.some(h => !promptFileSet.has(h));
       if (hits.length > 0 && hasNonPromptHit) {
         wholeConfigs.push(normalizePath(configFile));

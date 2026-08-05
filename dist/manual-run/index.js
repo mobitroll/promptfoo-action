@@ -4330,13 +4330,25 @@ const path = __importStar(__nccwpck_require__(1017));
 const fs = __importStar(__nccwpck_require__(7147));
 const glob = __importStar(__nccwpck_require__(3277));
 const core = __importStar(__nccwpck_require__(2186));
+// Which provider produced a failure, and which test case it was. Without this
+// a failure coming from one provider (say, a live backend that only runs in CI)
+// is indistinguishable from a regression in the prompt under review.
+function describeResult(result) {
+    var _a, _b, _c;
+    const provider = ((_a = result.provider) === null || _a === void 0 ? void 0 : _a.label) || ((_b = result.provider) === null || _b === void 0 ? void 0 : _b.id);
+    const parts = [
+        provider ? `\`${provider}\`` : undefined,
+        (_c = result.testCase) === null || _c === void 0 ? void 0 : _c.description,
+    ].filter(Boolean);
+    return parts.length > 0 ? ` — ${parts.join(' · ')}` : '';
+}
 function displayResultSummary(output) {
     let text = '';
     for (const result of output.results.results) {
         if (result.success === true) {
             continue;
         }
-        text += `**🚫 FAILED:**
+        text += `**🚫 FAILED:**${describeResult(result)}
 \`\`\`
 ${result.error}
 \`\`\`

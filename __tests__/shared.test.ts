@@ -1,4 +1,9 @@
-import {normalizePath, configDependencies} from '../src/shared';
+import {
+  normalizePath,
+  configDependencies,
+  displayResultSummary,
+  IPromptFooOutput,
+} from '../src/shared';
 import {expect, test, describe, beforeAll, afterAll} from '@jest/globals';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -10,6 +15,63 @@ describe('normalizePath', () => {
     expect(normalizePath('  prompts-output/x.json  ')).toBe(
       'prompts-output/x.json',
     );
+  });
+});
+
+describe('displayResultSummary', () => {
+  const build = (
+    results: IPromptFooOutput['results']['results'],
+  ): IPromptFooOutput => ({
+    results: {results, stats: {successes: 0, failures: results.length}},
+  });
+
+  test('names the provider and the test case on each failure', () => {
+    const text = displayResultSummary(
+      build([
+        {
+          success: false,
+          error: 'Schema validation failed',
+          vars: {prompt: 'Make it harder'},
+          provider: {
+            id: 'file://tests/providers/kahoot-stage-chat-provider.js',
+            label: 'kahoot-stage',
+          },
+          testCase: {description: 'D1: Type preservation'},
+        },
+      ]),
+    );
+    expect(text).toContain(
+      '**🚫 FAILED:** — `kahoot-stage` · D1: Type preservation',
+    );
+    expect(text).toContain('Schema validation failed');
+  });
+
+  test('falls back to the provider id when there is no label', () => {
+    const text = displayResultSummary(
+      build([
+        {
+          success: false,
+          error: 'boom',
+          vars: undefined,
+          provider: {id: 'openai:gpt-4o'},
+        },
+      ]),
+    );
+    expect(text).toContain('**🚫 FAILED:** — `openai:gpt-4o`');
+  });
+
+  test('omits the suffix entirely when neither is present', () => {
+    const text = displayResultSummary(
+      build([{success: false, error: 'boom', vars: undefined}]),
+    );
+    expect(text).toContain('**🚫 FAILED:**\n');
+  });
+
+  test('skips successful results', () => {
+    const text = displayResultSummary(
+      build([{success: true, error: '', vars: undefined}]),
+    );
+    expect(text).toBe('');
   });
 });
 

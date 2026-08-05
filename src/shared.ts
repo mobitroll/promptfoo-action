@@ -10,6 +10,8 @@ export interface IPromptFooOutput {
       success: boolean;
       error: string;
       vars: {[key: string]: string | boolean | number} | undefined;
+      provider?: {id?: string; label?: string};
+      testCase?: {description?: string};
     }[];
     stats: {
       successes: number;
@@ -18,13 +20,27 @@ export interface IPromptFooOutput {
   };
 }
 
+// Which provider produced a failure, and which test case it was. Without this
+// a failure coming from one provider (say, a live backend that only runs in CI)
+// is indistinguishable from a regression in the prompt under review.
+function describeResult(
+  result: IPromptFooOutput['results']['results'][number],
+): string {
+  const provider = result.provider?.label || result.provider?.id;
+  const parts = [
+    provider ? `\`${provider}\`` : undefined,
+    result.testCase?.description,
+  ].filter(Boolean);
+  return parts.length > 0 ? ` — ${parts.join(' · ')}` : '';
+}
+
 export function displayResultSummary(output: IPromptFooOutput): string {
   let text = '';
   for (const result of output.results.results) {
     if (result.success === true) {
       continue;
     }
-    text += `**🚫 FAILED:**
+    text += `**🚫 FAILED:**${describeResult(result)}
 \`\`\`
 ${result.error}
 \`\`\`

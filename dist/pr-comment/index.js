@@ -16779,11 +16779,11 @@ function run() {
             // a whole — editing a test no longer changes a prompt JSON, so the
             // prompt-only detection above would miss them.
             const wholeConfigs = [];
-            for (const cfg of glob.sync('*.yaml')) {
-                const hits = [...(0, shared_1.configDependencies)(cfg)].filter(d => changedSet.has(d));
+            for (const configFile of glob.sync('*.yaml')) {
+                const hits = [...(0, shared_1.configDependencies)(configFile)].filter(d => changedSet.has(d));
                 const hasNonPromptHit = hits.some(h => !promptFileSet.has(h));
                 if (hits.length > 0 && hasNonPromptHit) {
-                    wholeConfigs.push((0, shared_1.normalizePath)(cfg));
+                    wholeConfigs.push((0, shared_1.normalizePath)(configFile));
                 }
             }
             const wholeConfigSet = new Set(wholeConfigs);
@@ -16804,8 +16804,8 @@ function run() {
             // Per-prompt runs (a prompt JSON changed), skipping any whose config is
             // already covered by a whole-config run above.
             for (const promptFile of promptFiles) {
-                const cfg = (0, shared_1.findConfigFileFromPromptFile)(promptFile);
-                if (cfg && wholeConfigSet.has((0, shared_1.normalizePath)(cfg))) {
+                const configFile = (0, shared_1.findConfigFileFromPromptFile)(promptFile);
+                if (configFile && wholeConfigSet.has((0, shared_1.normalizePath)(configFile))) {
                     continue;
                 }
                 core.info(`Running promptfoo for ${promptFile}`);
@@ -16882,13 +16882,25 @@ const path = __importStar(__nccwpck_require__(1017));
 const fs = __importStar(__nccwpck_require__(7147));
 const glob = __importStar(__nccwpck_require__(3277));
 const core = __importStar(__nccwpck_require__(2186));
+// Which provider produced a failure, and which test case it was. Without this
+// a failure coming from one provider (say, a live backend that only runs in CI)
+// is indistinguishable from a regression in the prompt under review.
+function describeResult(result) {
+    var _a, _b, _c;
+    const provider = ((_a = result.provider) === null || _a === void 0 ? void 0 : _a.label) || ((_b = result.provider) === null || _b === void 0 ? void 0 : _b.id);
+    const parts = [
+        provider ? `\`${provider}\`` : undefined,
+        (_c = result.testCase) === null || _c === void 0 ? void 0 : _c.description,
+    ].filter(Boolean);
+    return parts.length > 0 ? ` — ${parts.join(' · ')}` : '';
+}
 function displayResultSummary(output) {
     let text = '';
     for (const result of output.results.results) {
         if (result.success === true) {
             continue;
         }
-        text += `**🚫 FAILED:**
+        text += `**🚫 FAILED:**${describeResult(result)}
 \`\`\`
 ${result.error}
 \`\`\`
