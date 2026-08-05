@@ -22,29 +22,36 @@ jobs:
 
   # Make sure the committed bundles actually run on a clean machine, without
   # building. This drives the reporter end to end over a fixture instead of
-  # calling a live model: no secrets, no network, and it cannot post to the PR
-  # because the empty event payload leaves no pull request to comment on.
+  # calling a live model: no secrets and no network.
+  #
+  # Each step points GITHUB_EVENT_PATH at an empty payload so the reporter sees
+  # no pull request and logs the report instead of trying to comment with a
+  # dummy token. The GITHUB_* variables have to be exported inside `run:`: the
+  # runner reserves that prefix and re-applies its own values over any job- or
+  # step-level `env:`, which would silently leave the real PR context in place.
+  # The INPUT_* ones must stay in `env:` — their names contain dashes, so the
+  # shell cannot export them.
   report-smoke:
     runs-on: ubuntu-latest
     env:
       INPUT_GITHUB-TOKEN: unused
-      GITHUB_EVENT_PATH: /tmp/empty-event.json
+      INPUT_OUTPUT-FILES: __tests__/fixtures/promptfoo-output.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20.x
-      - name: Stub the event payload
+      - name: Stub an empty event payload
         run: echo '{}' > /tmp/empty-event.json
 
       - name: Report a fixture, gated below the threshold
         env:
-          INPUT_OUTPUT-FILES: __tests__/fixtures/promptfoo-output.json
           INPUT_TITLE: Fixture Evaluation
           INPUT_PASS-RATE-THRESHOLD: '90'
-          GITHUB_STEP_SUMMARY: /tmp/report.md
-          GITHUB_OUTPUT: /tmp/outputs.txt
         run: |
+          export GITHUB_EVENT_PATH=/tmp/empty-event.json
+          export GITHUB_STEP_SUMMARY=/tmp/report.md
+          export GITHUB_OUTPUT=/tmp/outputs.txt
           : > /tmp/report.md
           : > /tmp/outputs.txt
           set +e
@@ -53,11 +60,8 @@ jobs:
           set -e
           cat /tmp/report.md
 
-          # The fixture is 17/20 = 85%, so a 90% threshold must fail the step.
-          if [ "$status" -eq 0 ]; then
-            echo "::error::Expected a non-zero exit below the pass-rate threshold"
-            exit 1
-          fi
+          # Assert the report first. A bare exit-code check would also pass if
+          # the reporter had failed for some entirely unrelated reason.
           grep -q '85.0%\*\* pass rate' /tmp/report.md
           grep -q '| `gemini25pro` | 9 | 1 | 0 | 90.0% |' /tmp/report.md
           grep -q '3 failing assertion(s)' /tmp/report.md
@@ -65,13 +69,19 @@ jobs:
           grep -q '×2 — 429 rate limited' /tmp/report.md
           grep -q '^pass-rate' /tmp/outputs.txt
 
+          # The fixture is 17/20 = 85%, so a 90% threshold must fail the step.
+          if [ "$status" -eq 0 ]; then
+            echo "::error::Expected a non-zero exit below the pass-rate threshold"
+            exit 1
+          fi
+
       - name: Report a fixture without gating
         env:
-          INPUT_OUTPUT-FILES: __tests__/fixtures/promptfoo-output.json
           INPUT_PASS-RATE-THRESHOLD: ''
-          GITHUB_STEP_SUMMARY: /tmp/report-only.md
-          GITHUB_OUTPUT: /tmp/outputs-only.txt
         run: |
+          export GITHUB_EVENT_PATH=/tmp/empty-event.json
+          export GITHUB_STEP_SUMMARY=/tmp/report-only.md
+          export GITHUB_OUTPUT=/tmp/outputs-only.txt
           : > /tmp/report-only.md
           : > /tmp/outputs-only.txt
           node dist/report/index.js
@@ -80,9 +90,10 @@ jobs:
       - name: Fail loudly when there is nothing to report
         env:
           INPUT_OUTPUT-FILES: no-such-output-*.json
-          GITHUB_STEP_SUMMARY: /tmp/report-missing.md
-          GITHUB_OUTPUT: /tmp/outputs-missing.txt
         run: |
+          export GITHUB_EVENT_PATH=/tmp/empty-event.json
+          export GITHUB_STEP_SUMMARY=/tmp/report-missing.md
+          export GITHUB_OUTPUT=/tmp/outputs-missing.txt
           : > /tmp/report-missing.md
           : > /tmp/outputs-missing.txt
           set +e

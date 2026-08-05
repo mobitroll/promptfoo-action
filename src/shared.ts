@@ -205,8 +205,8 @@ export type ReportOptions = {
   threshold: number | undefined;
 };
 
-// The single reporting path for every entry point: build the markdown, post it
-// (upserted) on the PR, mirror it to the job summary, expose the numbers as
+// The single reporting path for every entry point: build the markdown, write it
+// to the job summary, post it (upserted) on the PR, expose the numbers as
 // outputs and fail the job when the pass rate is below the threshold.
 export async function reportRuns(
   runs: RunSummary[],
@@ -217,6 +217,16 @@ export async function reportRuns(
     marker: options.marker,
     threshold: options.threshold,
   });
+
+  // Job summary and outputs first, then the comment. Commenting is the only
+  // part that can fail for reasons unrelated to the eval (bad credentials, a
+  // rate limit); doing it last means an eval's results are still readable on
+  // the run page when it does.
+  await writeJobSummary(markdown);
+
+  core.setOutput('pass-rate', passRate.toFixed(1));
+  core.setOutput('passed', String(passed));
+  core.setOutput('scored', String(scored));
 
   const pullRequest = github.context.payload.pull_request;
   if (pullRequest) {
@@ -229,11 +239,6 @@ export async function reportRuns(
   } else {
     core.info('[action] Not a pull request — skipping the comment.');
   }
-  await writeJobSummary(markdown);
-
-  core.setOutput('pass-rate', passRate.toFixed(1));
-  core.setOutput('passed', String(passed));
-  core.setOutput('scored', String(scored));
 
   if (options.threshold === undefined) {
     return;
