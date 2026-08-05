@@ -45,9 +45,7 @@ jobs:
         id: diff
 
       # If the bundles differed from what is committed, upload the freshly built
-      # ones so they can be downloaded and committed. v3 of the artifact actions
-      # is retired and fails the job while preparing it — before any step runs,
-      # so `if: failure()` does not shield the rest of the job from it.
+      # ones so they can be downloaded and committed.
       - uses: actions/upload-artifact@v4
         if: ${{ failure() && steps.diff.conclusion == 'failure' }}
         with:
