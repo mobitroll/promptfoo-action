@@ -1,7 +1,7 @@
 name: 'Promptfoo PR Comment'
 description: 'Automatically run a before/after comparison of edited prompts and posts the result to your Pull Request.'
 runs:
-  using: 'node16'
+  using: 'node20'
   main: '../dist/pr-comment/index.js'
 inputs:
   github-token:
@@ -19,6 +19,25 @@ inputs:
   azure-openai-api-key:
     description: 'Azure OpenAI API Key'
     required: false
+  title:
+    description: 'Heading used in the comment and the job summary'
+    required: false
+    default: 'Prompt Evaluation'
+  pass-rate-threshold:
+    description: 'Minimum pass rate (%) over scored tests. Leave empty to report without failing the job.'
+    required: false
+    default: '90'
+  comment-marker:
+    description: 'HTML comment used to find and update the existing PR comment'
+    required: false
+    default: '<!-- promptfoo-eval -->'
+outputs:
+  pass-rate:
+    description: 'Pass rate (%) over scored tests, one decimal place'
+  passed:
+    description: 'Whether the pass rate met the threshold'
+  scored:
+    description: 'Number of scored tests (successes + failures, excluding errors)'
 branding:
   icon: 'box'
   color: 'yellow'

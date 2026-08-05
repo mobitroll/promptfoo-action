@@ -1,0 +1,34 @@
+name: 'Promptfoo Report'
+description: 'Post a promptfoo evaluation report on the pull request from existing promptfoo JSON output.'
+inputs:
+  github-token:
+    description: 'Github Token, used to add comments to the PR'
+    required: true
+  output-files:
+    description: 'Newline-separated globs matching the promptfoo JSON output files to report on'
+    required: true
+  title:
+    description: 'Heading used in the comment and the job summary'
+    required: false
+    default: 'Prompt Evaluation'
+  pass-rate-threshold:
+    description: 'Minimum pass rate (%) over scored tests. Leave empty to report without failing the job.'
+    required: false
+    default: '90'
+  comment-marker:
+    description: 'HTML comment used to find and update the existing PR comment'
+    required: false
+    default: '<!-- promptfoo-eval -->'
+outputs:
+  pass-rate:
+    description: 'Pass rate (%) over scored tests, one decimal place'
+  passed:
+    description: 'Whether the pass rate met the threshold'
+  scored:
+    description: 'Number of scored tests (successes + failures, excluding errors)'
+runs:
+  using: 'node20'
+  main: '../dist/report/index.js'
+branding:
+  icon: 'bar-chart'
+  color: 'yellow'

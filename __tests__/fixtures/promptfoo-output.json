@@ -1,0 +1,61 @@
+{
+  "shareableUrl": "https://promptfoo.app/eval/fixture",
+  "results": {
+    "stats": {
+      "successes": 17,
+      "failures": 3,
+      "errors": 2,
+      "tokenUsage": {"total": 3210000}
+    },
+    "prompts": [
+      {
+        "provider": {"label": "gemini25pro", "id": "file://provider.js"},
+        "metrics": {
+          "testPassCount": 9,
+          "testFailCount": 1,
+          "testErrorCount": 0,
+          "cost": 0.42
+        }
+      },
+      {
+        "provider": {"id": "openai:gpt-4o"},
+        "metrics": {
+          "testPassCount": 8,
+          "testFailCount": 2,
+          "testErrorCount": 2,
+          "cost": 0.31
+        }
+      }
+    ],
+    "results": [
+      {
+        "failureReason": 1,
+        "provider": {"label": "gemini25pro"},
+        "testCase": {"description": "D1: Type preservation"},
+        "gradingResult": {"reason": "Expected a quiz question"}
+      },
+      {
+        "failureReason": 1,
+        "provider": {"id": "openai:gpt-4o"},
+        "gradingResult": {"reason": "Answer count mismatch"}
+      },
+      {
+        "failureReason": 1,
+        "provider": "openai:gpt-4o",
+        "testCase": {"description": "D3: Answer shuffling"},
+        "error": "Assertion failed with no grading result"
+      },
+      {
+        "failureReason": 2,
+        "provider": {"label": "openai:gpt-4o"},
+        "error": "429 rate limited"
+      },
+      {
+        "failureReason": 2,
+        "provider": {"label": "openai:gpt-4o"},
+        "error": "429 rate limited"
+      },
+      {"success": true, "provider": {"label": "gemini25pro"}}
+    ]
+  }
+}

@@ -1,28 +1,95 @@
 name: 'build-test'
+
+# Runs on every pull request. It used to trigger only on `paths: prompts/**`,
+# which meant a change to src/ got neither the unit tests nor the linter — the
+# only thing guarding the action was check-dist.yml rebuilding the bundles.
 on:
   pull_request:
-    paths:
-      - 'prompts/**'
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
 
 jobs:
   build: # make sure build/ci work properly
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - run: |
-          npm install
-      - run: |
-          npm run all
-  test: # make sure the action works on a clean machine without building
-    permissions:
-      pull-requests: write
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - uses: ./
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          prompts: |
-            prompts/*.{json,txt}
-            more-prompts/*.{json,txt}
+          node-version: 20.x
+      - run: npm ci
+      - run: npm run all
+
+  # Make sure the committed bundles actually run on a clean machine, without
+  # building. This drives the reporter end to end over a fixture instead of
+  # calling a live model: no secrets, no network, and it cannot post to the PR
+  # because the empty event payload leaves no pull request to comment on.
+  report-smoke:
+    runs-on: ubuntu-latest
+    env:
+      INPUT_GITHUB-TOKEN: unused
+      GITHUB_EVENT_PATH: /tmp/empty-event.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: Stub the event payload
+        run: echo '{}' > /tmp/empty-event.json
+
+      - name: Report a fixture, gated below the threshold
+        env:
+          INPUT_OUTPUT-FILES: __tests__/fixtures/promptfoo-output.json
+          INPUT_TITLE: Fixture Evaluation
+          INPUT_PASS-RATE-THRESHOLD: '90'
+          GITHUB_STEP_SUMMARY: /tmp/report.md
+          GITHUB_OUTPUT: /tmp/outputs.txt
+        run: |
+          : > /tmp/report.md
+          : > /tmp/outputs.txt
+          set +e
+          node dist/report/index.js
+          status=$?
+          set -e
+          cat /tmp/report.md
+
+          # The fixture is 17/20 = 85%, so a 90% threshold must fail the step.
+          if [ "$status" -eq 0 ]; then
+            echo "::error::Expected a non-zero exit below the pass-rate threshold"
+            exit 1
+          fi
+          grep -q '85.0%\*\* pass rate' /tmp/report.md
+          grep -q '| `gemini25pro` | 9 | 1 | 0 | 90.0% |' /tmp/report.md
+          grep -q '3 failing assertion(s)' /tmp/report.md
+          grep -q '2 errored test(s)' /tmp/report.md
+          grep -q '×2 — 429 rate limited' /tmp/report.md
+          grep -q '^pass-rate' /tmp/outputs.txt
+
+      - name: Report a fixture without gating
+        env:
+          INPUT_OUTPUT-FILES: __tests__/fixtures/promptfoo-output.json
+          INPUT_PASS-RATE-THRESHOLD: ''
+          GITHUB_STEP_SUMMARY: /tmp/report-only.md
+          GITHUB_OUTPUT: /tmp/outputs-only.txt
+        run: |
+          : > /tmp/report-only.md
+          : > /tmp/outputs-only.txt
+          node dist/report/index.js
+          grep -q '17/20 scored tests passed\.' /tmp/report-only.md
+
+      - name: Fail loudly when there is nothing to report
+        env:
+          INPUT_OUTPUT-FILES: no-such-output-*.json
+          GITHUB_STEP_SUMMARY: /tmp/report-missing.md
+          GITHUB_OUTPUT: /tmp/outputs-missing.txt
+        run: |
+          : > /tmp/report-missing.md
+          : > /tmp/outputs-missing.txt
+          set +e
+          node dist/report/index.js
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "::error::Expected a failure when no promptfoo output matches"
+            exit 1
+          fi

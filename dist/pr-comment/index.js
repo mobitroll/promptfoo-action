@@ -16734,6 +16734,7 @@ const github = __importStar(__nccwpck_require__(5438));
 const glob = __importStar(__nccwpck_require__(3277));
 const simple_git_1 = __nccwpck_require__(9103);
 const shared_1 = __nccwpck_require__(3826);
+const summary_1 = __nccwpck_require__(2553);
 const gitInterface = (0, simple_git_1.simpleGit)();
 function run() {
     return __awaiter(this, void 0, void 0, function* () {
@@ -16749,6 +16750,11 @@ function run() {
                 .getInput('prompts', { required: true })
                 .split('\n');
             const cachePath = core.getInput('cache-path', { required: false });
+            const title = core.getInput('title', { required: false }) || 'Prompt Evaluation';
+            const marker = core.getInput('comment-marker', { required: false }) || summary_1.DEFAULT_MARKER;
+            const thresholdInput = core
+                .getInput('pass-rate-threshold', { required: false })
+                .trim();
             core.setSecret(openaiApiKey);
             core.setSecret(azureOpenaiApiKey);
             core.setSecret(githubToken);
@@ -16779,11 +16785,11 @@ function run() {
             // a whole — editing a test no longer changes a prompt JSON, so the
             // prompt-only detection above would miss them.
             const wholeConfigs = [];
-            for (const cfg of glob.sync('*.yaml')) {
-                const hits = [...(0, shared_1.configDependencies)(cfg)].filter(d => changedSet.has(d));
+            for (const configFile of glob.sync('*.yaml')) {
+                const hits = [...(0, shared_1.configDependencies)(configFile)].filter(d => changedSet.has(d));
                 const hasNonPromptHit = hits.some(h => !promptFileSet.has(h));
                 if (hits.length > 0 && hasNonPromptHit) {
-                    wholeConfigs.push((0, shared_1.normalizePath)(cfg));
+                    wholeConfigs.push((0, shared_1.normalizePath)(configFile));
                 }
             }
             const wholeConfigSet = new Set(wholeConfigs);
@@ -16793,28 +16799,31 @@ function run() {
                 return;
             }
             const env = Object.assign(Object.assign(Object.assign(Object.assign({}, process.env), (azureOpenaiApiKey ? { AZURE_OPENAI_API_KEY: azureOpenaiApiKey } : {})), (openaiApiKey ? { OPENAI_API_KEY: openaiApiKey } : {})), (cachePath ? { PROMPTFOO_CACHE_PATH: cachePath } : {}));
-            let body = '';
+            const runs = [];
             let id = 1;
             // Whole-config runs (a test/provider/assertion dependency changed).
             for (const configFile of wholeConfigs) {
                 core.info(`Running promptfoo for config ${configFile}`);
-                const { summary } = yield (0, shared_1.runConfig)(configFile, undefined, env, id++);
-                body += summary;
+                const { run: configRun } = yield (0, shared_1.runConfig)(configFile, undefined, env, id++);
+                runs.push(configRun);
             }
             // Per-prompt runs (a prompt JSON changed), skipping any whose config is
             // already covered by a whole-config run above.
             for (const promptFile of promptFiles) {
-                const cfg = (0, shared_1.findConfigFileFromPromptFile)(promptFile);
-                if (cfg && wholeConfigSet.has((0, shared_1.normalizePath)(cfg))) {
+                const configFile = (0, shared_1.findConfigFileFromPromptFile)(promptFile);
+                if (configFile && wholeConfigSet.has((0, shared_1.normalizePath)(configFile))) {
                     continue;
                 }
                 core.info(`Running promptfoo for ${promptFile}`);
-                const { summary } = yield (0, shared_1.runPromptfoo)(promptFile, env, id++);
-                body += summary;
+                const { run: promptRun } = yield (0, shared_1.runPromptfoo)(promptFile, env, id++);
+                runs.push(promptRun);
             }
-            // Comment PR
-            const octokit = github.getOctokit(githubToken);
-            yield octokit.rest.issues.createComment(Object.assign(Object.assign({}, github.context.repo), { issue_number: pullRequest.number, body }));
+            yield (0, shared_1.reportRuns)(runs, {
+                githubToken,
+                title,
+                marker,
+                threshold: thresholdInput ? Number(thresholdInput) : undefined,
+            });
         }
         catch (error) {
             if (error instanceof Error) {
@@ -16876,35 +16885,14 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.runConfig = exports.runPromptfoo = exports.configDependencies = exports.findConfigFileFromPromptFile = exports.normalizePath = exports.findPromptFile = exports.displayResultSummary = void 0;
+exports.reportRuns = exports.writeJobSummary = exports.upsertComment = exports.runConfig = exports.runPromptfoo = exports.configDependencies = exports.findConfigFileFromPromptFile = exports.normalizePath = exports.findPromptFile = void 0;
 const exec = __importStar(__nccwpck_require__(1514));
 const path = __importStar(__nccwpck_require__(1017));
 const fs = __importStar(__nccwpck_require__(7147));
 const glob = __importStar(__nccwpck_require__(3277));
 const core = __importStar(__nccwpck_require__(2186));
-function displayResultSummary(output) {
-    let text = '';
-    for (const result of output.results.results) {
-        if (result.success === true) {
-            continue;
-        }
-        text += `**🚫 FAILED:**
-\`\`\`
-${result.error}
-\`\`\`
-
-**VARS:**
-\`\`\`
-${JSON.stringify(result.vars)}
-\`\`\`
-
-----------
-
-`;
-    }
-    return text;
-}
-exports.displayResultSummary = displayResultSummary;
+const github = __importStar(__nccwpck_require__(5438));
+const summary_1 = __nccwpck_require__(2553);
 function findPromptFile(promptFile) {
     const jsonFiles = glob.sync(`prompts-output/**/*.json`);
     for (const jsonFile of jsonFiles) {
@@ -16976,7 +16964,7 @@ function runPromptfoo(promptFile, env, promptFileId, additionalParameters) {
         if (!configFile) {
             return {
                 outputFile: '',
-                summary: `⚠️ No config file found for ${promptFile}\n\n`,
+                run: (0, summary_1.emptyRun)(promptFile, `No config file found for ${promptFile}`),
             };
         }
         return runConfig(configFile, promptFile, env, promptFileId, additionalParameters);
@@ -17010,21 +16998,331 @@ function runConfig(configFile, promptFile, env, promptFileId, additionalParamete
         catch (error) {
             core.error(`[action] Error running promptfoo: ${error}`);
         }
-        const output = JSON.parse(fs.readFileSync(outputFile, 'utf8'));
         const heading = promptFile !== null && promptFile !== void 0 ? promptFile : configFile;
-        const summary = `# ${heading}
-
-| Success | Failure |
-|---------|---------|
-| ${output.results.stats.successes}      | ${output.results.stats.failures}       |
-
-${displayResultSummary(output)}
-
-`;
-        return { outputFile, summary };
+        // promptfoo may have died before writing the output file; summarizeRun turns
+        // that into a reportable run rather than an exception, so the remaining runs
+        // in this job still get posted.
+        if (!fs.existsSync(outputFile)) {
+            return {
+                outputFile,
+                run: (0, summary_1.emptyRun)(heading, `promptfoo wrote no output for ${heading} — check the step logs.`),
+            };
+        }
+        return { outputFile, run: (0, summary_1.summarizeRun)(outputFile, heading) };
     });
 }
 exports.runConfig = runConfig;
+// Keep one comment per marker and rewrite it, instead of adding a new comment on
+// every push — a busy PR otherwise ends up with a wall of stale eval reports.
+function upsertComment(githubToken, issueNumber, marker, body) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const octokit = github.getOctokit(githubToken);
+        const { data: comments } = yield octokit.rest.issues.listComments(Object.assign(Object.assign({}, github.context.repo), { issue_number: issueNumber, per_page: 100 }));
+        const existing = comments.find(comment => { var _a; return (_a = comment.body) === null || _a === void 0 ? void 0 : _a.includes(marker); });
+        if (existing) {
+            yield octokit.rest.issues.updateComment(Object.assign(Object.assign({}, github.context.repo), { comment_id: existing.id, body }));
+            return;
+        }
+        yield octokit.rest.issues.createComment(Object.assign(Object.assign({}, github.context.repo), { issue_number: issueNumber, body }));
+    });
+}
+exports.upsertComment = upsertComment;
+// Surface the report on the workflow run page too, so results are readable
+// without opening the PR (and available for workflow_dispatch runs).
+function writeJobSummary(markdown) {
+    return __awaiter(this, void 0, void 0, function* () {
+        try {
+            yield core.summary.addRaw(markdown).write();
+        }
+        catch (error) {
+            core.warning(`[action] Could not write job summary: ${(0, summary_1.truncate)(error)}`);
+        }
+    });
+}
+exports.writeJobSummary = writeJobSummary;
+// The single reporting path for every entry point: build the markdown, post it
+// (upserted) on the PR, mirror it to the job summary, expose the numbers as
+// outputs and fail the job when the pass rate is below the threshold.
+function reportRuns(runs, options) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const { markdown, passed, passRate, scored } = (0, summary_1.summarizeRuns)(runs, {
+            title: options.title,
+            marker: options.marker,
+            threshold: options.threshold,
+        });
+        const pullRequest = github.context.payload.pull_request;
+        if (pullRequest) {
+            yield upsertComment(options.githubToken, pullRequest.number, options.marker, markdown);
+        }
+        else {
+            core.info('[action] Not a pull request — skipping the comment.');
+        }
+        yield writeJobSummary(markdown);
+        core.setOutput('pass-rate', passRate.toFixed(1));
+        core.setOutput('passed', String(passed));
+        core.setOutput('scored', String(scored));
+        if (options.threshold === undefined) {
+            return;
+        }
+        if (scored === 0) {
+            core.setFailed('promptfoo produced no scored results — check the eval step logs.');
+            return;
+        }
+        if (!passed) {
+            core.setFailed(`Pass rate ${passRate.toFixed(1)}% is below the ` +
+                `${options.threshold}% threshold`);
+        }
+    });
+}
+exports.reportRuns = reportRuns;
+
+
+/***/ }),
+
+/***/ 2553:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+// Formats promptfoo eval JSON output into a Markdown report: headline pass rate,
+// a per-provider table, the failing assertions, and the errored tests. Shared by
+// every entry point of this action (pr-comment, report) so that a promptfoo run
+// looks the same wherever it is triggered from.
+//
+// The pass rate is computed over *scored* tests only (successes + failures).
+// Provider errors (e.g. a provider that can't authenticate in CI) are surfaced
+// separately and do NOT count toward the pass rate — otherwise an infra problem
+// on one provider would mask the prompt quality we're actually gating on.
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.summarizeRuns = exports.emptyRun = exports.summarizeRun = exports.summarizeOutput = exports.providerLabel = exports.truncate = exports.DEFAULT_MARKER = void 0;
+const fs = __importStar(__nccwpck_require__(7147));
+exports.DEFAULT_MARKER = '<!-- promptfoo-eval -->';
+// GitHub rejects issue comments over 65536 characters. A large failing eval can
+// easily blow past that, so rendering retries with progressively smaller
+// per-section failure caps until the body fits — the headline and the provider
+// tables always survive.
+const MAX_BODY_LENGTH = 65000;
+const FAILURE_CAPS = [Number.POSITIVE_INFINITY, 50, 20, 10, 5, 1, 0];
+function truncate(value, max = 200) {
+    const s = String(value !== null && value !== void 0 ? value : '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+exports.truncate = truncate;
+function providerLabel(provider) {
+    var _a, _b;
+    if (typeof provider === 'string')
+        return provider;
+    return (_b = (_a = provider === null || provider === void 0 ? void 0 : provider.label) !== null && _a !== void 0 ? _a : provider === null || provider === void 0 ? void 0 : provider.id) !== null && _b !== void 0 ? _b : '?';
+}
+exports.providerLabel = providerLabel;
+function summarizeOutput(output, heading) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l;
+    const results = (_a = output.results) !== null && _a !== void 0 ? _a : {};
+    const stats = (_b = results.stats) !== null && _b !== void 0 ? _b : {};
+    const successes = (_c = stats.successes) !== null && _c !== void 0 ? _c : 0;
+    const failures = (_d = stats.failures) !== null && _d !== void 0 ? _d : 0;
+    const errors = (_e = stats.errors) !== null && _e !== void 0 ? _e : 0;
+    // Per-provider metrics: results.prompts[] has one entry per prompt × provider.
+    const providers = ((_f = results.prompts) !== null && _f !== void 0 ? _f : []).map(prompt => {
+        var _a, _b, _c, _d;
+        const metrics = (_a = prompt.metrics) !== null && _a !== void 0 ? _a : {};
+        return {
+            label: providerLabel(prompt.provider),
+            pass: (_b = metrics.testPassCount) !== null && _b !== void 0 ? _b : 0,
+            fail: (_c = metrics.testFailCount) !== null && _c !== void 0 ? _c : 0,
+            error: (_d = metrics.testErrorCount) !== null && _d !== void 0 ? _d : 0,
+        };
+    });
+    const rows = (_g = results.results) !== null && _g !== void 0 ? _g : [];
+    const assertionFailures = rows
+        .filter(row => row.failureReason === 1)
+        .map(row => {
+        var _a, _b, _c, _d, _e;
+        return ({
+            provider: providerLabel(row.provider),
+            description: (_b = (_a = row.testCase) === null || _a === void 0 ? void 0 : _a.description) !== null && _b !== void 0 ? _b : '(no description)',
+            reason: (_e = (_d = (_c = row.gradingResult) === null || _c === void 0 ? void 0 : _c.reason) !== null && _d !== void 0 ? _d : row.error) !== null && _e !== void 0 ? _e : '',
+        });
+    });
+    // Errors are usually repetitive (same provider, same message), so collapse
+    // them to one line per (provider, message) with a count.
+    const grouped = new Map();
+    for (const row of rows) {
+        if (row.failureReason !== 2)
+            continue;
+        const provider = providerLabel(row.provider);
+        const message = truncate(row.error, 300);
+        const key = `${provider}::${message}`;
+        const group = (_h = grouped.get(key)) !== null && _h !== void 0 ? _h : { provider, message, count: 0 };
+        group.count += 1;
+        grouped.set(key, group);
+    }
+    return {
+        heading,
+        successes,
+        failures,
+        errors,
+        scored: successes + failures,
+        providers,
+        assertionFailures,
+        errorGroups: [...grouped.values()],
+        tokens: (_k = (_j = stats.tokenUsage) === null || _j === void 0 ? void 0 : _j.total) !== null && _k !== void 0 ? _k : 0,
+        cost: ((_l = results.prompts) !== null && _l !== void 0 ? _l : []).reduce((sum, prompt) => { var _a, _b; return sum + ((_b = (_a = prompt.metrics) === null || _a === void 0 ? void 0 : _a.cost) !== null && _b !== void 0 ? _b : 0); }, 0),
+        shareableUrl: output.shareableUrl,
+    };
+}
+exports.summarizeOutput = summarizeOutput;
+function summarizeRun(outputPath, heading) {
+    try {
+        const output = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
+        return summarizeOutput(output, heading);
+    }
+    catch (error) {
+        return emptyRun(heading, `Could not read results: ${truncate(error, 300)}`);
+    }
+}
+exports.summarizeRun = summarizeRun;
+// A run that produced no usable output (promptfoo crashed before writing the
+// file, or wrote something unparseable). Reported inline rather than thrown so
+// the other runs in the same job still get their results posted.
+function emptyRun(heading, loadError) {
+    return {
+        heading,
+        successes: 0,
+        failures: 0,
+        errors: 0,
+        scored: 0,
+        providers: [],
+        assertionFailures: [],
+        errorGroups: [],
+        tokens: 0,
+        cost: 0,
+        loadError,
+    };
+}
+exports.emptyRun = emptyRun;
+function renderRunBody(run, failureCap) {
+    if (run.loadError) {
+        return [`⚠️ ${run.loadError}`];
+    }
+    const lines = [
+        '| Provider | ✅ Pass | ❌ Fail | ⚠️ Error | Rate |',
+        '|---|--:|--:|--:|--:|',
+    ];
+    for (const provider of run.providers) {
+        const providerScored = provider.pass + provider.fail;
+        const rate = providerScored
+            ? `${((provider.pass / providerScored) * 100).toFixed(1)}%`
+            : '—';
+        lines.push(`| \`${provider.label}\` | ${provider.pass} | ${provider.fail} | ` +
+            `${provider.error} | ${rate} |`);
+    }
+    if (run.assertionFailures.length) {
+        lines.push('', `<details><summary>❌ ${run.assertionFailures.length} failing assertion(s)</summary>`, '');
+        for (const failure of run.assertionFailures.slice(0, failureCap)) {
+            lines.push(`- **\`${failure.provider}\`** — ${failure.description}`);
+            lines.push(`  > ${truncate(failure.reason, 200)}`);
+        }
+        const hidden = run.assertionFailures.length - failureCap;
+        if (hidden > 0) {
+            lines.push(`- …and ${hidden} more (see the run artifacts)`);
+        }
+        lines.push('', '</details>');
+    }
+    if (run.errorGroups.length) {
+        lines.push('', `<details><summary>⚠️ ${run.errors} errored test(s) — not counted toward the pass rate</summary>`, '');
+        for (const group of run.errorGroups.slice(0, failureCap)) {
+            lines.push(`- **\`${group.provider}\`** ×${group.count} — ${group.message}`);
+        }
+        const hidden = run.errorGroups.length - failureCap;
+        if (hidden > 0) {
+            lines.push(`- …and ${hidden} more (see the run artifacts)`);
+        }
+        lines.push('', '</details>');
+    }
+    const footer = [`${run.successes + run.failures + run.errors} tests`];
+    if (run.tokens)
+        footer.push(`${(run.tokens / 1e6).toFixed(1)}M tokens`);
+    if (run.cost)
+        footer.push(`$${run.cost.toFixed(2)}`);
+    if (run.shareableUrl)
+        footer.push(`[full report](${run.shareableUrl})`);
+    lines.push('', `<sub>${footer.join(' · ')}</sub>`);
+    return lines;
+}
+function render(runs, opts, totals, failureCap) {
+    // Without a threshold there is nothing to state: the report is informational.
+    const thresholdClause = opts.threshold === undefined ? '.' : ` (threshold ${opts.threshold}%).`;
+    const lines = [
+        opts.marker,
+        `### ${totals.passed ? '🟢' : '🔴'} ${opts.title}`,
+        '',
+        `**${totals.passRate.toFixed(1)}%** pass rate — ${totals.successes}/${totals.scored} scored tests passed${thresholdClause}`,
+    ];
+    // A single run reads better inline; several runs are collapsed so the comment
+    // stays scannable when a PR touches many configs.
+    if (runs.length === 1) {
+        lines.push('', ...renderRunBody(runs[0], failureCap));
+        return lines.join('\n');
+    }
+    for (const run of runs) {
+        const scoreLabel = run.loadError
+            ? 'no results'
+            : `${run.successes}/${run.scored}`;
+        lines.push('', `<details><summary><code>${run.heading}</code> — ${scoreLabel}</summary>`, '', ...renderRunBody(run, failureCap), '', '</details>');
+    }
+    return lines.join('\n');
+}
+function summarizeRuns(runs, 
+// An undefined threshold means report-only: nothing is gated, so the headline
+// is green only when every scored test passed.
+opts) {
+    var _a, _b;
+    const successes = runs.reduce((sum, run) => sum + run.successes, 0);
+    const scored = runs.reduce((sum, run) => sum + run.scored, 0);
+    const errors = runs.reduce((sum, run) => sum + run.errors, 0);
+    const passRate = scored ? (successes / scored) * 100 : 0;
+    const passed = scored > 0 && passRate >= ((_a = opts.threshold) !== null && _a !== void 0 ? _a : 100);
+    const totals = { successes, scored, passRate, passed };
+    const options = Object.assign(Object.assign({}, opts), { marker: (_b = opts.marker) !== null && _b !== void 0 ? _b : exports.DEFAULT_MARKER });
+    for (const cap of FAILURE_CAPS) {
+        const markdown = render(runs, options, totals, cap);
+        if (markdown.length <= MAX_BODY_LENGTH) {
+            return { markdown, passed, passRate, scored, errors };
+        }
+    }
+    // Even with every failure list emptied the body is too long (a config with a
+    // very large provider matrix); hard-truncate as a last resort.
+    const markdown = render(runs, options, totals, 0).slice(0, MAX_BODY_LENGTH);
+    return { markdown, passed, passRate, scored, errors };
+}
+exports.summarizeRuns = summarizeRuns;
+if (false) {}
 
 
 /***/ }),

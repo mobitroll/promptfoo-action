@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
-import {findPromptFile, runPromptfoo} from './shared';
+import {findPromptFile, runPromptfoo, writeJobSummary} from './shared';
+import {summarizeRuns} from './summary';
 
 export async function run(): Promise<void> {
   try {
@@ -31,8 +32,21 @@ export async function run(): Promise<void> {
       '--tests',
       inputFile,
     ];
-    const {outputFile, summary} = await runPromptfoo(promptFile, env, 1, args);
-    core.info(summary);
+    const {outputFile, run: promptRun} = await runPromptfoo(
+      promptFile,
+      env,
+      1,
+      args,
+    );
+    // A manual run has no pull request to comment on, so the report goes to the
+    // log and the job summary. There is no threshold: this is an exploration
+    // tool, not a gate.
+    const {markdown} = summarizeRuns([promptRun], {
+      title: `Prompt Evaluation — ${promptName}`,
+      threshold: undefined,
+    });
+    core.info(markdown);
+    await writeJobSummary(markdown);
     core.setOutput('output-path', outputFile);
   } catch (error) {
     if (error instanceof Error) {
