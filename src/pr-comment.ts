@@ -8,7 +8,9 @@ import {
   configDependencies,
   findConfigFileFromPromptFile,
   normalizePath,
+  reportRuns,
 } from './shared';
+import {DEFAULT_MARKER, RunSummary} from './summary';
 
 const gitInterface = simpleGit();
 
@@ -25,6 +27,13 @@ export async function run(): Promise<void> {
       .getInput('prompts', {required: true})
       .split('\n');
     const cachePath: string = core.getInput('cache-path', {required: false});
+    const title: string =
+      core.getInput('title', {required: false}) || 'Prompt Evaluation';
+    const marker: string =
+      core.getInput('comment-marker', {required: false}) || DEFAULT_MARKER;
+    const thresholdInput: string = core
+      .getInput('pass-rate-threshold', {required: false})
+      .trim();
 
     core.setSecret(openaiApiKey);
     core.setSecret(azureOpenaiApiKey);
@@ -63,7 +72,9 @@ export async function run(): Promise<void> {
     // prompt-only detection above would miss them.
     const wholeConfigs: string[] = [];
     for (const configFile of glob.sync('*.yaml')) {
-      const hits = [...configDependencies(configFile)].filter(d => changedSet.has(d));
+      const hits = [...configDependencies(configFile)].filter(d =>
+        changedSet.has(d),
+      );
       const hasNonPromptHit = hits.some(h => !promptFileSet.has(h));
       if (hits.length > 0 && hasNonPromptHit) {
         wholeConfigs.push(normalizePath(configFile));
@@ -84,14 +95,19 @@ export async function run(): Promise<void> {
       ...(cachePath ? {PROMPTFOO_CACHE_PATH: cachePath} : {}),
     };
 
-    let body = '';
+    const runs: RunSummary[] = [];
     let id = 1;
 
     // Whole-config runs (a test/provider/assertion dependency changed).
     for (const configFile of wholeConfigs) {
       core.info(`Running promptfoo for config ${configFile}`);
-      const {summary} = await runConfig(configFile, undefined, env, id++);
-      body += summary;
+      const {run: configRun} = await runConfig(
+        configFile,
+        undefined,
+        env,
+        id++,
+      );
+      runs.push(configRun);
     }
 
     // Per-prompt runs (a prompt JSON changed), skipping any whose config is
@@ -102,16 +118,15 @@ export async function run(): Promise<void> {
         continue;
       }
       core.info(`Running promptfoo for ${promptFile}`);
-      const {summary} = await runPromptfoo(promptFile, env, id++);
-      body += summary;
+      const {run: promptRun} = await runPromptfoo(promptFile, env, id++);
+      runs.push(promptRun);
     }
 
-    // Comment PR
-    const octokit = github.getOctokit(githubToken);
-    await octokit.rest.issues.createComment({
-      ...github.context.repo,
-      issue_number: pullRequest.number,
-      body,
+    await reportRuns(runs, {
+      githubToken,
+      title,
+      marker,
+      threshold: thresholdInput ? Number(thresholdInput) : undefined,
     });
   } catch (error) {
     if (error instanceof Error) {

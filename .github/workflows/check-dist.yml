@@ -1,8 +1,7 @@
-# `dist/index.js` is a special file in Actions.
-# When you reference an action with `uses:` in a workflow,
-# `index.js` is the code that will run.
-# For our project, we generate this file through a build process from other source files.
-# We need to make sure the checked-in `index.js` actually matches what we expect it to be.
+# Each sub-action (pr-comment, manual-run, report) points at its own bundled
+# `dist/<name>/index.js`, which is the code that runs when a workflow references
+# it with `uses:`. Those bundles are generated from src/ by `npm run package`, so
+# this job rebuilds them and fails if the checked-in output has drifted.
 name: Check dist/
 
 on:
@@ -21,12 +20,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
-      - name: Set Node.js 16.x
-        uses: actions/setup-node@v3.8.1
+      - name: Set Node.js 20.x
+        uses: actions/setup-node@v4
         with:
-          node-version: 16.x
+          node-version: 20.x
 
       - name: Install dependencies
         run: npm ci
@@ -45,8 +44,9 @@ jobs:
           fi
         id: diff
 
-      # If index.js was different than expected, upload the expected version as an artifact
-      - uses: actions/upload-artifact@v3
+      # If the bundles differed from what is committed, upload the freshly built
+      # ones so they can be downloaded and committed.
+      - uses: actions/upload-artifact@v4
         if: ${{ failure() && steps.diff.conclusion == 'failure' }}
         with:
           name: dist

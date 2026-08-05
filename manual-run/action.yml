@@ -23,5 +23,5 @@ outputs:
   output-path:
     description: 'The path to the promptfoo output file.'
 runs:
-  using: 'node16'
+  using: 'node20'
   main: '../dist/manual-run/index.js'

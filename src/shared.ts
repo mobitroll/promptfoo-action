@@ -3,43 +3,14 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as glob from 'glob';
 import * as core from '@actions/core';
-
-export interface IPromptFooOutput {
-  results: {
-    results: {
-      success: boolean;
-      error: string;
-      vars: {[key: string]: string | boolean | number} | undefined;
-    }[];
-    stats: {
-      successes: number;
-      failures: number;
-    };
-  };
-}
-
-export function displayResultSummary(output: IPromptFooOutput): string {
-  let text = '';
-  for (const result of output.results.results) {
-    if (result.success === true) {
-      continue;
-    }
-    text += `**🚫 FAILED:**
-\`\`\`
-${result.error}
-\`\`\`
-
-**VARS:**
-\`\`\`
-${JSON.stringify(result.vars)}
-\`\`\`
-
-----------
-
-`;
-  }
-  return text;
-}
+import * as github from '@actions/github';
+import {
+  RunSummary,
+  emptyRun,
+  summarizeRun,
+  summarizeRuns,
+  truncate,
+} from './summary';
 
 export function findPromptFile(promptFile: string): string {
   const jsonFiles = glob.sync(`prompts-output/**/*.json`);
@@ -112,12 +83,12 @@ export async function runPromptfoo(
   env: {[key: string]: string},
   promptFileId: number,
   additionalParameters?: string[],
-): Promise<{outputFile: string; summary: string}> {
+): Promise<{outputFile: string; run: RunSummary}> {
   const configFile = findConfigFileFromPromptFile(promptFile);
   if (!configFile) {
     return {
       outputFile: '',
-      summary: `⚠️ No config file found for ${promptFile}\n\n`,
+      run: emptyRun(promptFile, `No config file found for ${promptFile}`),
     };
   }
   return runConfig(
@@ -138,7 +109,7 @@ export async function runConfig(
   env: {[key: string]: string},
   promptFileId: number,
   additionalParameters?: string[],
-): Promise<{outputFile: string; summary: string}> {
+): Promise<{outputFile: string; run: RunSummary}> {
   const outputFile = path.join(
     process.cwd(),
     `promptfoo-output-${promptFileId}.json`,
@@ -170,20 +141,118 @@ export async function runConfig(
   } catch (error: unknown) {
     core.error(`[action] Error running promptfoo: ${error}`);
   }
-  const output: IPromptFooOutput = JSON.parse(
-    fs.readFileSync(outputFile, 'utf8'),
-  );
   const heading = promptFile ?? configFile;
-  const summary = `# ${heading}
+  // promptfoo may have died before writing the output file; summarizeRun turns
+  // that into a reportable run rather than an exception, so the remaining runs
+  // in this job still get posted.
+  if (!fs.existsSync(outputFile)) {
+    return {
+      outputFile,
+      run: emptyRun(
+        heading,
+        `promptfoo wrote no output for ${heading} — check the step logs.`,
+      ),
+    };
+  }
+  return {outputFile, run: summarizeRun(outputFile, heading)};
+}
 
-| Success | Failure |
-|---------|---------|
-| ${output.results.stats.successes}      | ${
-    output.results.stats.failures
-  }       |
+// Keep one comment per marker and rewrite it, instead of adding a new comment on
+// every push — a busy PR otherwise ends up with a wall of stale eval reports.
+export async function upsertComment(
+  githubToken: string,
+  issueNumber: number,
+  marker: string,
+  body: string,
+): Promise<void> {
+  const octokit = github.getOctokit(githubToken);
+  const {data: comments} = await octokit.rest.issues.listComments({
+    ...github.context.repo,
+    issue_number: issueNumber,
+    per_page: 100,
+  });
+  const existing = comments.find(comment => comment.body?.includes(marker));
+  if (existing) {
+    await octokit.rest.issues.updateComment({
+      ...github.context.repo,
+      comment_id: existing.id,
+      body,
+    });
+    return;
+  }
+  await octokit.rest.issues.createComment({
+    ...github.context.repo,
+    issue_number: issueNumber,
+    body,
+  });
+}
 
-${displayResultSummary(output)}
+// Surface the report on the workflow run page too, so results are readable
+// without opening the PR (and available for workflow_dispatch runs).
+export async function writeJobSummary(markdown: string): Promise<void> {
+  try {
+    await core.summary.addRaw(markdown).write();
+  } catch (error: unknown) {
+    core.warning(`[action] Could not write job summary: ${truncate(error)}`);
+  }
+}
 
-`;
-  return {outputFile, summary};
+export type ReportOptions = {
+  githubToken: string;
+  title: string;
+  marker: string;
+  // An empty threshold means report-only: post the results but never fail.
+  threshold: number | undefined;
+};
+
+// The single reporting path for every entry point: build the markdown, write it
+// to the job summary, post it (upserted) on the PR, expose the numbers as
+// outputs and fail the job when the pass rate is below the threshold.
+export async function reportRuns(
+  runs: RunSummary[],
+  options: ReportOptions,
+): Promise<void> {
+  const {markdown, passed, passRate, scored} = summarizeRuns(runs, {
+    title: options.title,
+    marker: options.marker,
+    threshold: options.threshold,
+  });
+
+  // Job summary and outputs first, then the comment. Commenting is the only
+  // part that can fail for reasons unrelated to the eval (bad credentials, a
+  // rate limit); doing it last means an eval's results are still readable on
+  // the run page when it does.
+  await writeJobSummary(markdown);
+
+  core.setOutput('pass-rate', passRate.toFixed(1));
+  core.setOutput('passed', String(passed));
+  core.setOutput('scored', String(scored));
+
+  const pullRequest = github.context.payload.pull_request;
+  if (pullRequest) {
+    await upsertComment(
+      options.githubToken,
+      pullRequest.number,
+      options.marker,
+      markdown,
+    );
+  } else {
+    core.info('[action] Not a pull request — skipping the comment.');
+  }
+
+  if (options.threshold === undefined) {
+    return;
+  }
+  if (scored === 0) {
+    core.setFailed(
+      'promptfoo produced no scored results — check the eval step logs.',
+    );
+    return;
+  }
+  if (!passed) {
+    core.setFailed(
+      `Pass rate ${passRate.toFixed(1)}% is below the ` +
+        `${options.threshold}% threshold`,
+    );
+  }
 }
